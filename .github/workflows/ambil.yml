@@ -1,0 +1,65 @@
+# Ambil candle FXCM (cadangan Bitget) dan kirim ke aplikasi. Lihat fetch.py.
+# Pemicu utama: Cron Trigger aplikasi (workflow_dispatch tiap 10 menit). Jadwal GitHub di bawah = cadangan (UTC, bisa
+# terlambat). `concurrency` = tidak pernah dua run bersamaan; fetch.py melewati run otomatis kalau data baru diambil.
+name: Ambil data
+
+on:
+  schedule:
+    - cron: '*/10 * * * 1-5'     # Senin–Jumat UTC: tiap 10 menit
+    - cron: '*/10 21-23 * * 0'   # Minggu malam UTC (pasar buka ±22:00 UTC): tiap 10 menit
+    - cron: '7 * * * 6'          # Sabtu: tiap jam (pasar tutup)
+    - cron: '7 0-20 * * 0'       # Minggu sebelum buka: tiap jam
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Mode (biasa = sungguhan)'
+        type: choice
+        default: biasa
+        options: [biasa, kering, password_salah, paksa_cadangan]
+      pemicu:
+        description: 'Diisi otomatis oleh pemicu Cloudflare (biarkan kosong)'
+        type: string
+        default: ''
+      token_habis:
+        description: 'Diisi otomatis oleh pemicu Cloudflare (biarkan kosong)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ambil-data
+  cancel-in-progress: false
+
+jobs:
+  ambil:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    container: python:3.7-slim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/pip-cache
+          key: pip-py37-${{ hashFiles('requirements.txt') }}
+      - name: Pasang ForexConnect
+        env:
+          PIP_CACHE_DIR: /tmp/pip-cache
+        run: pip install --quiet --no-warn-script-location -r requirements.txt
+      - name: Ambil & kirim
+        env:
+          FXCM_USER: ${{ secrets.FXCM_USER }}
+          FXCM_PASSWORD: ${{ secrets.FXCM_PASSWORD }}
+          FXCM_CONNECTION: Demo
+          INGEST_URL: ${{ secrets.INGEST_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+          FXCM_DEMO_DIBUAT: ${{ vars.FXCM_DEMO_DIBUAT }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PEMICU: ${{ inputs.pemicu }}
+          PEMICU_TOKEN_HABIS: ${{ inputs.token_habis }}
+          KERING: ${{ inputs.mode == 'kering' && '1' || '' }}
+          UJI_PASSWORD_SALAH: ${{ inputs.mode == 'password_salah' && '1' || '' }}
+          PAKSA_CADANGAN: ${{ inputs.mode == 'paksa_cadangan' && '1' || '' }}
+        run: python fetch.py

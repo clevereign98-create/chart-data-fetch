@@ -1,0 +1,31 @@
+# GitHub mematikan jadwal (schedule) di repo yang 60 hari tanpa aktivitas.
+# Workflow ini membuat commit kecil sebulan sekali (keepalive.txt) dan menyalakan ulang workflow "Ambil data".
+name: Keep-alive
+
+on:
+  schedule:
+    - cron: '17 3 1 * *'   # tanggal 1 tiap bulan, 03:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Commit kecil
+        run: |
+          date -u +"%Y-%m-%d %H:%M UTC" > keepalive.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add keepalive.txt
+          git commit -m "keep-alive $(date -u +%Y-%m-%d)"
+          git push
+      - name: Pastikan jadwal "Ambil data" menyala
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable ambil.yml --repo "$GITHUB_REPOSITORY"

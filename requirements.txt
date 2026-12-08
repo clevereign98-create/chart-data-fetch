@@ -1,0 +1,5 @@
+forexconnect==1.6.43
+numpy<1.22
+pandas<1.4
+python-dateutil
+pytz

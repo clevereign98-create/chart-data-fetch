@@ -1,0 +1,5 @@
+# Cache sejarah ForexConnect (dibuat otomatis di folder kerja)
+History/
+__pycache__/
+*.pyc
+.env*
