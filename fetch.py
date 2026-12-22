@@ -10,6 +10,8 @@
 #      H1 & D1 yang berisi menit cadangan disusun ulang dari candle 1 menit dan ditandai cadangan.
 #   4. Status per sumber dikirim ke aplikasi; GitHub Issue dibuka/ditutup otomatis (gagal 3x, login ditolak,
 #      pengingat akun demo hari ke-25).
+#   5. Candle Bitget 1 jam & harian untuk simbol crypto yang disimpan aplikasi (bitget_candles.py). Gagal di sini tidak
+#      memengaruhi FXCM.
 #
 # Rahasia hanya dari environment (GitHub Secrets): FXCM_USER, FXCM_PASSWORD, INGEST_URL, INGEST_TOKEN.
 # Script ini TIDAK PERNAH mencetak rahasia atau alamat aplikasi.
@@ -19,6 +21,8 @@
 #   PAKSA_CADANGAN=1 -> FXCM dilewati seolah gangguan server (menguji cadangan tanpa Issue login).
 
 import os, sys, json, time, datetime as dt, urllib.request, urllib.error, urllib.parse
+
+import bitget_candles
 
 # instrumen FXCM, kunci simbol aplikasi (tidak boleh berubah), simbol Bitget perp (cadangan)
 SYMBOLS = [
@@ -114,7 +118,7 @@ def api(method, path, body=None, tries=4):
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             txt = e.read().decode("utf-8", "replace")[:200]
-            if e.code in (400, 401, 403, 404, 413):
+            if e.code in (400, 401, 403, 404, 409, 413):
                 raise SystemExit("Aplikasi menolak %s %s (HTTP %d): %s" % (method, path.split("?")[0], e.code, txt))
             err = "HTTP %d" % e.code
         except Exception as e:
@@ -430,6 +434,19 @@ def baru_saja_diambil(state, mine, now):
     return now - last / 1000.0 < MIN_GAP
 
 
+def bitget_crypto():
+    """Terpisah dari FXCM: apa pun yang gagal di sini hanya dicatat; penolakan Bitget membuka Issue."""
+    try:
+        blocked = bitget_candles.run(api, log, dry=KERING)
+    except (Exception, SystemExit) as e:
+        log("Bitget dilewati: %s" % str(e)[:150])
+        return
+    if blocked is not None:
+        issue_sync("bitget-ditolak", bool(blocked), "Bitget menolak pengambil data" + (" (%s)" % blocked if blocked else ""),
+                   "Pengambilan candle Bitget berhenti sendiri dan dicoba lagi sesudah 1, 6, lalu 24 jam. Candle yang "
+                   "tersimpan tidak hilang, FXCM tidak terpengaruh. Issue ini tertutup sendiri saat Bitget menjawab lagi.\n\nRun: %s" % run_url())
+
+
 # ---------- utama ----------
 def main():
     t0 = time.time()
@@ -515,6 +532,7 @@ def main():
                "Biasanya gangguan server FXCM dan pulih sendiri; Issue ini tertutup sendiri setelah FXCM jalan lagi.\n\nRun: %s"
                % ("\n".join("- %s: %s" % (n, str(e)[:200]) for n, e in failed), run_url()))
     demo_reminder()
+    bitget_crypto()
     # Run tetap "berhasil" walau FXCM gagal: peringatan lewat Issue (satu email), bukan email setiap 10 menit.
     log("selesai (%.0f s)" % (time.time() - t0))
 
