@@ -439,7 +439,7 @@ def bitget_crypto():
     try:
         blocked = bitget_candles.run(api, log, dry=KERING)
     except (Exception, SystemExit) as e:
-        log("Bitget dilewati: %s" % str(e)[:150])
+        log("Bitget dilewati: %s" % (str(e)[:150] if isinstance(e, SystemExit) else type(e).__name__))
         return
     if blocked is not None:
         issue_sync("bitget-ditolak", bool(blocked), "Bitget menolak pengambil data" + (" (%s)" % blocked if blocked else ""),
