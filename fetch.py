@@ -24,12 +24,15 @@ import os, sys, json, time, datetime as dt, urllib.request, urllib.error, urllib
 
 import bitget_candles
 
-# instrumen FXCM, kunci simbol aplikasi (tidak boleh berubah), simbol Bitget perp (cadangan)
+# instrumen FXCM, kunci simbol aplikasi (tidak boleh berubah), simbol Bitget perp (cadangan; None = tidak ada cadangan,
+# Bitget hanya punya ETF Dow / Russell yang skala harganya beda)
 SYMBOLS = [
     ("XAU/USD", "fxcm:cfd:XAUUSD", "XAUUSDT"),
     ("XAG/USD", "fxcm:cfd:XAGUSD", "XAGUSDT"),
     ("SPX500", "fxcm:cfd:SPX500", "SP500USDT"),
     ("NAS100", "fxcm:cfd:NAS100", "NDX100USDT"),
+    ("US30", "fxcm:cfd:US30", None),
+    ("US2000", "fxcm:cfd:US2000", None),
 ]
 FXCM_URL = "http://www.fxcorporate.com/Hosts.jsp"
 DAY = 86400
@@ -495,6 +498,9 @@ def main():
                     log("%s FXCM gagal: %s" % (name, e))
             failed.append((name, err))
             status.append({"key": key, "source": "fxcm", "ok": False, "message": ("%s: %s" % (err.kind, err))[:280]})
+            if bsym is None:
+                log("%s: tidak ada cadangan, menunggu FXCM pulih" % name)
+                continue
             try:
                 ch, info = backup_symbol(key, bsym, state, now)
                 chunks += ch
