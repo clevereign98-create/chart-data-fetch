@@ -26,6 +26,30 @@ export function splitBase(base) {
   return m ? [m[1] === '1M' ? 1e6 : Number(m[1]), base.slice(m[1].length)] : [1, base];
 }
 
+/** Token saham di CoinGecko (xStocks, bStocks, Reality, …): bukan koin tersendiri, logonya logo sahamnya. */
+export const TOKEN_STOCK = /-rstock(-\d+)?$|-xstock$|bstocks?(-|$)|prestocks|ondo-tokenized|dinari/;
+/** Kode saham yang ditulis berbeda di bursa US. */
+const US_CODE = { BRKB: 'BRK.B', BRKA: 'BRK.A', BFB: 'BF.B' };
+/** Kontrak komoditas / logam: CL = minyak, bukan saham Colgate. */
+const NOT_STOCK = /-futures$|^(gold|silver|platinum|palladium)$/;
+
+/**
+ * Saham US mana yang dimaksud aset ini ("us:META"), atau null. Bukti:
+ *   Bitget menyebutnya sendiri (daftar resmi: wilayah US + ISIN), atau
+ *   exchange lain menandainya saham / kode yang sama adalah perp saham di Bitget, DAN harganya sama dengan saham itu.
+ */
+export function stockOf(a, coins, stocks) {
+  if (a.us) return `us:${a.us}`;
+  if (!stocks || a.ex === 'bitget' || NOT_STOCK.test(a.rwa ?? '')) return null;
+  const own = a.bstock ? a.base.replace(/B$/, '') : a.base;
+  // Kode yang di Bitget adalah komoditas / saham bursa lain (BYD Hong Kong ≠ Boyd Gaming) tidak pernah dianggap saham US.
+  if (!a.bstock && stocks.other.includes(own)) return null;
+  const code = (!a.bstock && stocks.perp[own]) || US_CODE[own] || own;
+  const price = coins[`us:${code}`]?.price;
+  if (!price || !a.px.length || !(a.stock || stocks.perp[own])) return null;
+  return a.px.every((v) => Math.abs(v / price - 1) < NEAR) ? `us:${code}` : null;
+}
+
 // ---------- unduh ----------
 
 async function getJson(url, tries = 3) {
@@ -65,7 +89,9 @@ export async function download(overrideIds = [], log = console.log) {
     return all;
   };
   const optional = (p) => p.catch((err) => (log(`(tidak wajib) ${err.message}`), null));
-  const [bgSpot, bgPerp, bgCoins, bgSpotPx, bgPerpPx, bnSpot, bnSpotPx, bnAssets, bxPerp, bxSpot, bxPx, lists] = await Promise.all([
+  const [bgStockSpot, bgStockPerp, bgSpot, bgPerp, bgCoins, bgSpotPx, bgPerpPx, bnSpot, bnSpotPx, bnAssets, bxPerp, bxSpot, bxPx, lists] = await Promise.all([
+    // Jenis instrumen, wilayah bursa, ISIN & nama perusahaan hanya ada di API v3.
+    getJson('https://api.bitget.com/api/v3/market/instruments?category=SPOT'), getJson('https://api.bitget.com/api/v3/market/instruments?category=USDT-FUTURES'),
     getJson(`${bg}/spot/public/symbols`), getJson(`${bg}/mix/market/contracts?productType=USDT-FUTURES`), getJson(`${bg}/spot/public/coins`),
     getJson(`${bg}/spot/market/tickers`), getJson(`${bg}/mix/market/tickers?productType=USDT-FUTURES`),
     getJson(`${bn}/exchangeInfo?permissions=SPOT&symbolStatus=TRADING&showPermissionSets=false`), getJson(`${bn}/ticker/price`),
@@ -111,7 +137,7 @@ export async function download(overrideIds = [], log = console.log) {
       const a = assets.get(`${ex}:${String(t.base).toUpperCase()}`);
       if (!a) continue;
       if (t.coin_id && !a.list.includes(real(t.coin_id))) a.list.push(real(t.coin_id));
-      if (t.rwa_id) a.stock = true;
+      if (t.rwa_id) (a.stock = true), (a.rwa = t.rwa_id);
     }
   for (const [ex, tickers] of Object.entries(lists.spot))
     for (const t of tickers ?? []) {
@@ -139,7 +165,7 @@ export async function download(overrideIds = [], log = console.log) {
         if (syms.includes(coin.get(id).sym) && !/bridged/i.test(id + coin.get(id).name) && !a.addr.includes(id)) a.addr.push(id);
   }
   // Token saham Binance (TSLAB, NVDAB, …) bukan koin.
-  for (const x of bnAssets?.data ?? []) if ((x.tags ?? []).some((g) => /stock/i.test(g))) { const a = assets.get(`binance:${x.assetCode}`); if (a) a.stock = true; }
+  for (const x of bnAssets?.data ?? []) if ((x.tags ?? []).some((g) => /stock/i.test(g))) { const a = assets.get(`binance:${x.assetCode}`); if (a) a.stock = a.bstock = true; }
   const names = [...(bnAssets?.data ?? []).map((x) => ['binance', x.assetCode, x.assetName]), ...bxSpot.data.map((x) => ['bitunix', x.base, x.fullName])];
   for (const [ex, code, full] of names) {
     const a = assets.get(`${ex}:${String(code).toUpperCase()}`);
@@ -147,6 +173,34 @@ export async function download(overrideIds = [], log = console.log) {
     const hit = (bySym.get(splitBase(a.base)[1]) ?? []).filter((id) => norm(coin.get(id).name) === norm(full));
     if (hit.length === 1) a.name = hit[0];
   }
+
+  // Saham US menurut Bitget. Token spot "rMETA" = saham META; perp dicocokkan lewat ISIN ("TSTOCK" = T, AT&T).
+  const stocks = { perp: {}, other: [] }, us = {}, byIsin = new Map();
+  const bgPx = (sym, m) => m.find((x) => x.symbol === sym)?.lastPr;
+  for (const x of bgStockSpot.data) {
+    if (x.marketRegion !== 'US' || !/^r[A-Z0-9]+$/.test(x.baseCoin)) continue;
+    const code = US_CODE[x.baseCoin.slice(1)] ?? x.baseCoin.slice(1);
+    us[code] = { name: x.fullName || code, sym: code, image: null, price: Number(bgPx(x.symbol, bgSpotPx.data)) || null };
+    if (x.isin) byIsin.set(x.isin, code);
+    const a = assets.get(`bitget:${x.baseCoin.toUpperCase()}`);
+    if (a) a.us = code;
+  }
+  for (const x of bgStockPerp.data) {
+    if (x.isRwa !== 'YES') continue;
+    const px = Number(bgPx(x.symbol, bgPerpPx.data)), own = US_CODE[x.baseCoin] ?? x.baseCoin.replace(/(.)STOCK$/, '$1'); // "QNTSTOCK" = saham QNT (QNT = koin)
+    // Tanpa ISIN: hanya kalau token spot berkode sama ada dan harganya sama (SKHY); selain itu bukan / belum tentu saham US.
+    if (x.marketRegion !== 'US' || !(x.isin || Math.abs(px / us[own]?.price - 1) < NEAR)) {
+      stocks.other.push(x.baseCoin);
+      continue;
+    }
+    const code = byIsin.get(x.isin) ?? own;
+    // Harga perp lebih ramai daripada token spotnya.
+    us[code] = { name: (us[code]?.name !== code && us[code]?.name) || x.fullName || code, sym: code, image: null, price: px || us[code]?.price || null };
+    stocks.perp[x.baseCoin] = code;
+    const a = assets.get(`bitget:${x.baseCoin.toUpperCase()}`);
+    if (a) a.us = code;
+  }
+  if (Object.keys(us).length < 200) throw new Error(`daftar saham bitget terlalu pendek (${Object.keys(us).length})`);
 
   const list = [...assets.values()];
   const ids = [...new Set([...overrideIds, ...list.flatMap((a) => [...a.list, ...a.addr, ...(a.name ? [a.name] : [])])])];
@@ -158,7 +212,15 @@ export async function download(overrideIds = [], log = console.log) {
       coins[c.id] = { name: c.name, sym: c.symbol.toUpperCase(), image: imageOf(c.image), price: fresh && c.current_price > 0 ? c.current_price : null };
     }
   }
-  return { at: Date.now(), complete: !!(bnAssets && lists.spot.binance && lists.spot.bitunix), assets: list, coins };
+  for (const [code, x] of Object.entries(us)) coins[`us:${code}`] = x;
+  // Cadangan gambar kalau logo.dev tidak punya: gambar token saham itu di CoinGecko.
+  const rank = (id) => (/-xstock$/.test(id) ? 0 : /-bstocks-/.test(id) ? 1 : 2);
+  for (const a of list) {
+    const x = coins[stockOf(a, coins, stocks)];
+    for (const id of x ? [...a.list, ...a.addr] : [])
+      if (TOKEN_STOCK.test(id) && coins[id]?.image && (!x.from || rank(id) < rank(x.from))) (x.image = coins[id].image), (x.from = id);
+  }
+  return { at: Date.now(), stocks, complete: !!(bnAssets && lists.spot.binance && lists.spot.bitunix), assets: list, coins };
 }
 
 /** Hanya gambar dari server CoinGecko, ukuran "small" (50 px). */
@@ -170,10 +232,10 @@ function imageOf(url) {
 
 /**
  * Hasil per aset: { ex, base, id | null, status, cand }.
- *   manual / cocok / lama = berlogo; saham / ticker-saja / satu-bukti / bentrok / harga-beda / tak-dikenal = inisial.
+ *   manual / cocok / lama / saham-us = berlogo; saham / ticker-saja / satu-bukti / bentrok / harga-beda / tak-dikenal = inisial.
  * `prev` = tabel di server ("ex:base" → id), `overrides` = shared/logoOverrides.ts.
  */
-export function match({ assets, coins }, overrides = {}, prev = {}) {
+export function match({ assets, coins, stocks }, overrides = {}, prev = {}) {
   const near = (a, id) => {
     const p = coins[id]?.price;
     if (!p || !a.px.length) return null;
@@ -191,6 +253,9 @@ export function match({ assets, coins }, overrides = {}, prev = {}) {
     if (forced !== undefined) return r(forced !== null && coins[forced] ? forced : null, 'manual', forced ? [forced] : []);
     const ev = [a.list, a.addr, a.name ? [a.name] : []].filter((s) => s.length);
     const cand = [...new Set(ev.flat())];
+    const share = stockOf(a, coins, stocks);
+    // Ada koin sungguhan bernama & seharga sama → tidak pasti.
+    if (share) return cand.some((id) => !TOKEN_STOCK.test(id) && !a.us && near(a, id)) ? r(null, 'bentrok', [share, ...cand]) : r(share, 'saham-us', cand);
     if (a.stock && !cand.length) return r(null, 'saham');
     if (!ev.length) return r(null, 'ticker-saja');
     const both = ev.reduce((x, y) => x.filter((id) => y.includes(id)));
@@ -203,6 +268,16 @@ export function match({ assets, coins }, overrides = {}, prev = {}) {
     const yes = cand.filter((id) => near(a, id));
     if (yes.length === 1 && cand.every((id) => id === yes[0] || near(a, id) === false)) return r(yes[0], 'cocok', cand);
     return r(null, 'bentrok', cand);
+  });
+
+  // Kode yang ditulis lain ("STXX", "STXSTOCK" = Seagate): perusahaannya sama menurut CoinGecko (rwa_id) DAN harganya sama.
+  const firm = new Map();
+  out.forEach((x, i) => x.status === 'saham-us' && assets[i].rwa && (firm.get(assets[i].rwa) ?? firm.set(assets[i].rwa, new Set()).get(assets[i].rwa)).add(x.id));
+  out.forEach((x, i) => {
+    const f = firm.get(assets[i].rwa);
+    if (x.status !== 'saham' || f?.size !== 1 || !near(assets[i], [...f][0])) return;
+    x.id = [...f][0];
+    x.status = 'saham-us';
   });
 
   // Harga sama di dua exchange tetapi id berbeda = salah satu daftar keliru → tidak ada yang dipercaya.
@@ -232,13 +307,15 @@ export function match({ assets, coins }, overrides = {}, prev = {}) {
   // Yang kemarin sudah terbukti tidak hilang karena harga bergejolak atau satu sumber sedang mati; hanya kalau dibantah.
   out.forEach((x, i) => {
     const was = prev[`${x.ex}:${x.base}`];
-    if (x.id || !was || !coins[was] || x.status === 'manual' || x.status === 'saham') return;
-    if (x.cand.length && !x.cand.includes(was)) return;
+    if (x.id || !was || !coins[was] || x.status === 'manual') return;
+    const share = was.startsWith('us:');
+    if (share ? !assets[i].stock || x.status === 'bentrok' : x.status === 'saham') return;
+    if (!share && x.cand.length && !x.cand.includes(was)) return;
     if (far(assets[i], was)) return;
     x.id = was;
     x.status = 'lama';
   });
-  for (const x of out) if (x.id && !coins[x.id]?.image) x.status = 'tanpa-gambar';
+  for (const x of out) if (x.id && !x.id.startsWith('us:') && !coins[x.id]?.image) x.status = 'tanpa-gambar';
   return out;
 }
 
