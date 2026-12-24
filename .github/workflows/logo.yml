@@ -1,0 +1,37 @@
+# Pemetaan logo koin (ticker di exchange -> id CoinGecko) sekali sehari. Lihat logo.mjs.
+# Syarat API CoinGecko: data yang disimpan diperbarui minimal tiap 24 jam. +-15 permintaan per run, 1 per 15 detik.
+# Gagal = tabel lama di aplikasi tetap dipakai.
+name: Logo koin
+
+on:
+  schedule:
+    - cron: '23 19 * * *'   # 02:23 WIB
+  workflow_dispatch:
+    inputs:
+      kering:
+        description: 'Uji: hitung saja, tidak menulis ke aplikasi'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: logo-koin
+  cancel-in-progress: false
+
+jobs:
+  logo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Cocokkan & kirim
+        env:
+          INGEST_URL: ${{ secrets.INGEST_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+          KERING: ${{ inputs.kering && '1' || '' }}
+        run: node logo.mjs otomatis
