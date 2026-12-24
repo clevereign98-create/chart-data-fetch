@@ -31,15 +31,7 @@ def iso_h(t):
     return time.strftime("%Y-%m-%dT%H", time.gmtime(t))
 
 
-def fetch_page(key, tf, end):
-    """Satu halaman (<= 200 candle) dengan waktu buka < end, urut waktu. Harga apa adanya."""
-    _, market, symbol = key.split(":")
-    q = {"symbol": symbol, "limit": ROWS, "endTime": end * 1000,
-         "granularity": ("1h" if market == "spot" else "1H") if tf == "H1" else "1Dutc"}
-    if market == "perp":
-        q["productType"] = "USDT-FUTURES"
-    url = "https://api.bitget.com/api/v2/%s/market/history-candles?%s" % (
-        "spot" if market == "spot" else "mix", urllib.parse.urlencode(q))
+def get_json(url):
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "chart-data-fetch/1"}), timeout=20) as r:
             body = json.loads(r.read().decode("utf-8"))
@@ -51,12 +43,66 @@ def fetch_page(key, tf, end):
         raise Failed(type(e).__name__)
     if body.get("code") != "00000":
         raise Failed("bitget %s" % str(body.get("code"))[:20])
+    return body.get("data") or []
+
+
+def fetch_page(key, tf, end):
+    """Satu halaman (<= 200 candle) dengan waktu buka < end, urut waktu. Harga apa adanya."""
+    _, market, symbol = key.split(":")
+    q = {"symbol": symbol, "limit": ROWS, "endTime": end * 1000,
+         "granularity": ("1h" if market == "spot" else "1H") if tf == "H1" else "1Dutc"}
+    if market == "perp":
+        q["productType"] = "USDT-FUTURES"
+    url = "https://api.bitget.com/api/v2/%s/market/history-candles?%s" % (
+        "spot" if market == "spot" else "mix", urllib.parse.urlencode(q))
     rows = {}
-    for c in body.get("data") or []:
+    for c in get_json(url):
         r = [int(c[0]) // 1000] + [float(x) for x in c[1:6]]
         if r[0] < end and r[3] > 0 and r[2] >= r[3]:
             rows[r[0]] = r
     return [rows[t] for t in sorted(rows)]
+
+
+def fetch_minutes(key, since, now):
+    """Candle 1 menit yang sudah tutup sejak `since` (maks. 1.000, paling lama dulu; sisanya run berikutnya)."""
+    _, market, symbol = key.split(":")
+    end = min(now // 60 * 60, since + 1000 * 60)
+    if end <= since:
+        return []
+    q = {"symbol": symbol, "limit": 1000, "startTime": since * 1000, "endTime": end * 1000,
+         "granularity": "1min" if market == "spot" else "1m"}
+    if market == "perp":
+        q["productType"] = "USDT-FUTURES"
+    rows = {}
+    for c in get_json("https://api.bitget.com/api/v2/%s/market/candles?%s" % (
+            "spot" if market == "spot" else "mix", urllib.parse.urlencode(q))):
+        r = [int(c[0]) // 1000] + [float(x) for x in c[1:5]]
+        if since <= r[0] and r[0] + 60 <= end and min(r[1:]) > 0:
+            rows[r[0]] = r
+    return [rows[t] for t in sorted(rows)]
+
+
+def run_alerts(api, log, dry=False, minutes=fetch_minutes, clock=time.time, sleep=time.sleep):
+    """Candle 1 menit untuk simbol yang punya alert harga di aplikasi; diperiksa di sana, tidak disimpan."""
+    jobs = api("GET", "/ingest/alerts").get("jobs", [])[:BUDGET]
+    sent, bad = 0, 0
+    for i, job in enumerate(jobs):
+        if i:
+            sleep(PAUSE)
+        try:
+            rows = minutes(job["key"], int(job["since"]), int(clock()) - 5)
+        except Blocked as e:
+            log("Alert Bitget: DITOLAK %s" % e)
+            return str(e)
+        except Failed:
+            bad += 1
+            continue
+        if rows and not dry:
+            api("POST", "/ingest/alerts", {"key": job["key"], "rows": rows})
+        sent += len(rows)
+    if jobs:
+        log("Alert Bitget: %d simbol, %d candle, %d gagal" % (len(jobs), sent, bad))
+    return None
 
 
 def confirmed(job, odd=False):

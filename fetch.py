@@ -437,6 +437,26 @@ def baru_saja_diambil(state, mine, now):
     return now - last / 1000.0 < MIN_GAP
 
 
+def bitget_alerts():
+    """Didahulukan sebelum FXCM (alert harga ditunggu). Gagal di sini tidak mengganggu yang lain."""
+    try:
+        bitget_candles.run_alerts(api, log, dry=KERING)
+    except (Exception, SystemExit) as e:
+        log("Alert Bitget dilewati: %s" % (str(e)[:150] if isinstance(e, SystemExit) else type(e).__name__))
+
+
+def pasar_tutup(state, mine, now):
+    """Akhir pekan aplikasi memicu run tiap 10 menit hanya untuk alert Bitget; FXCM tetap cukup sekali sejam."""
+    if ENV.get("PEMICU") != "cloudflare":
+        return False
+    d = dt.datetime.utcfromtimestamp(now)
+    if not (d.weekday() == 5 or (d.weekday() == 6 and d.hour < 21)):
+        return False
+    last = max([f.get("last_try") or 0 for f in state.get("feed", [])
+                if f.get("source") == "fxcm" and f.get("symbol_key") in mine] or [0])
+    return now - last / 1000.0 < 50 * 60
+
+
 def bitget_crypto():
     """Terpisah dari FXCM: apa pun yang gagal di sini hanya dicatat; penolakan Bitget membuka Issue."""
     try:
@@ -464,6 +484,10 @@ def main():
     token_reminder()
     if baru_saja_diambil(state, mine, now):
         log("dilewati: data baru saja diambil run lain")
+        return
+    bitget_alerts()
+    if pasar_tutup(state, mine, now):
+        log("pasar FXCM tutup: hanya alert Bitget")
         return
     prev_fails = max([f.get("fails") or 0 for f in state.get("feed", [])
                       if f.get("source") == "fxcm" and f.get("symbol_key") in mine] or [0])
