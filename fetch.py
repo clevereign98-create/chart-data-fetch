@@ -482,10 +482,10 @@ def main():
     log("mulai %s UTC%s; potongan bercadangan: %d" % (iso(now), " [KERING]" if KERING else "", len(state["backup"])))
     mine = set(k for _, k, _ in SYMBOLS)
     token_reminder()
+    bitget_alerts()  # sebelum pemeriksaan "baru saja diambil": aplikasi bisa memicu run tambahan saat harga dekat level alert
     if baru_saja_diambil(state, mine, now):
         log("dilewati: data baru saja diambil run lain")
         return
-    bitget_alerts()
     if pasar_tutup(state, mine, now):
         log("pasar FXCM tutup: hanya alert Bitget")
         return
